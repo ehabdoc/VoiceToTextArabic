@@ -9,6 +9,7 @@ const statusMessages: Record<RecognitionStatus, string> = {
   idle: "Ready to listen",
   requesting_permission: "Requesting microphone access...",
   listening: "Listening...",
+  paused: "Paused",
   processing: "Processing...",
   permission_denied: "Microphone access denied",
   not_supported: "Browser not supported",
@@ -30,6 +31,7 @@ export function StatusIndicator({ status }: StatusIndicatorProps) {
           className={cn(
             "text-xl sm:text-2xl font-semibold transition-colors duration-300",
             status === "listening" && "text-destructive",
+            status === "paused" && "text-chart-4",
             status === "permission_denied" && "text-destructive",
             status === "not_supported" && "text-muted-foreground",
             status === "error" && "text-destructive",

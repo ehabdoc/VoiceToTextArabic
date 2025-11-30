@@ -4,10 +4,26 @@ export type RecognitionStatus =
   | "idle" 
   | "requesting_permission" 
   | "listening" 
+  | "paused"
   | "processing"
   | "permission_denied"
   | "not_supported"
   | "error";
+
+export interface ArabicDialect {
+  code: string;
+  name: string;
+  nativeName: string;
+}
+
+export const ARABIC_DIALECTS: ArabicDialect[] = [
+  { code: "ar-SA", name: "Saudi Arabic", nativeName: "العربية السعودية" },
+  { code: "ar-EG", name: "Egyptian Arabic", nativeName: "العربية المصرية" },
+  { code: "ar-AE", name: "Gulf Arabic", nativeName: "العربية الخليجية" },
+  { code: "ar-LB", name: "Levantine Arabic", nativeName: "العربية الشامية" },
+  { code: "ar-MA", name: "Moroccan Arabic", nativeName: "العربية المغربية" },
+  { code: "ar", name: "Modern Standard Arabic", nativeName: "العربية الفصحى" },
+];
 
 interface SpeechRecognitionHook {
   transcript: string;
@@ -15,10 +31,17 @@ interface SpeechRecognitionHook {
   status: RecognitionStatus;
   error: string | null;
   isListening: boolean;
+  isPaused: boolean;
   startListening: () => void;
   stopListening: () => void;
+  pauseListening: () => void;
+  resumeListening: () => void;
   resetTranscript: () => void;
+  setTranscript: (text: string) => void;
   isSupported: boolean;
+  dialect: string;
+  setDialect: (dialect: string) => void;
+  canChangeDialect: boolean;
 }
 
 interface WebkitSpeechRecognitionResult {
@@ -68,35 +91,73 @@ declare global {
 }
 
 export function useSpeechRecognition(): SpeechRecognitionHook {
-  const [transcript, setTranscript] = useState("");
+  const [transcript, setTranscriptState] = useState("");
   const [interimTranscript, setInterimTranscript] = useState("");
   const [status, setStatus] = useState<RecognitionStatus>("idle");
   const [error, setError] = useState<string | null>(null);
+  const [dialect, setDialectState] = useState("ar-SA");
+  
   const recognitionRef = useRef<WebkitSpeechRecognition | null>(null);
-  const isListeningRef = useRef(false);
+  const statusRef = useRef<RecognitionStatus>("idle");
+  const lastInterimRef = useRef("");
+  const pendingPauseRef = useRef(false);
+  const pendingStopRef = useRef(false);
 
   const isSupported = typeof window !== "undefined" && 
     ("SpeechRecognition" in window || "webkitSpeechRecognition" in window);
+  
+  const canChangeDialect = status === "idle" || status === "paused" || status === "error" || status === "permission_denied" || status === "not_supported";
 
-  useEffect(() => {
-    if (!isSupported) {
-      setStatus("not_supported");
-      setError("Your browser does not support speech recognition. Please use Chrome, Edge, or Safari.");
-      return;
+  const updateStatus = useCallback((newStatus: RecognitionStatus) => {
+    statusRef.current = newStatus;
+    setStatus(newStatus);
+  }, []);
+
+  const cleanupRecognitionInstance = useCallback(() => {
+    if (recognitionRef.current) {
+      recognitionRef.current.onstart = null;
+      recognitionRef.current.onresult = null;
+      recognitionRef.current.onerror = null;
+      recognitionRef.current.onend = null;
+      recognitionRef.current = null;
     }
+  }, []);
 
-    const SpeechRecognitionClass = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRecognitionClass) return;
-    const recognition = new SpeechRecognitionClass();
+  const createRecognition = useCallback((lang: string): WebkitSpeechRecognition | null => {
+    if (!isSupported) return null;
     
+    const SpeechRecognitionClass = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognitionClass) return null;
+    
+    const recognition = new SpeechRecognitionClass();
     recognition.continuous = true;
     recognition.interimResults = true;
-    recognition.lang = "ar-SA";
+    recognition.lang = lang;
     recognition.maxAlternatives = 1;
+    
+    return recognition;
+  }, [isSupported]);
 
+  const startRecognition = useCallback(async (lang: string) => {
+    try {
+      await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (err) {
+      updateStatus("permission_denied");
+      setError("Microphone access was denied. Please allow microphone access in your browser settings.");
+      return;
+    }
+    
+    cleanupRecognitionInstance();
+    
+    const recognition = createRecognition(lang);
+    if (!recognition) {
+      updateStatus("error");
+      setError("Failed to create speech recognition.");
+      return;
+    }
+    
     recognition.onstart = () => {
-      isListeningRef.current = true;
-      setStatus("listening");
+      updateStatus("listening");
       setError(null);
     };
 
@@ -114,76 +175,170 @@ export function useSpeechRecognition(): SpeechRecognitionHook {
       }
 
       if (finalText) {
-        setTranscript((prev) => prev + finalText);
+        setTranscriptState((prev) => prev + finalText);
       }
+      lastInterimRef.current = interimText;
       setInterimTranscript(interimText);
     };
 
     recognition.onerror = (event) => {
-      isListeningRef.current = false;
-      
       if (event.error === "not-allowed" || event.error === "permission-denied") {
-        setStatus("permission_denied");
+        updateStatus("permission_denied");
         setError("Microphone access was denied. Please allow microphone access to use speech recognition.");
+        cleanupRecognitionInstance();
       } else if (event.error === "no-speech") {
         setError("No speech was detected. Please try speaking again.");
-        setStatus("idle");
       } else if (event.error === "network") {
         setError("Network error occurred. Please check your internet connection.");
-        setStatus("error");
-      } else if (event.error === "aborted") {
-        setStatus("idle");
-      } else {
-        setStatus("error");
+        updateStatus("error");
+        cleanupRecognitionInstance();
+      } else if (event.error !== "aborted") {
+        updateStatus("error");
         setError(`Speech recognition error: ${event.error}`);
+        cleanupRecognitionInstance();
       }
     };
 
     recognition.onend = () => {
-      isListeningRef.current = false;
-      setInterimTranscript("");
-      if (status === "listening") {
-        setStatus("idle");
+      if (pendingPauseRef.current) {
+        pendingPauseRef.current = false;
+        updateStatus("paused");
+        cleanupRecognitionInstance();
+        return;
+      }
+      
+      if (pendingStopRef.current) {
+        pendingStopRef.current = false;
+        const interimToCommit = lastInterimRef.current.trim();
+        if (interimToCommit) {
+          setTranscriptState((prev) => prev + interimToCommit + " ");
+        }
+        lastInterimRef.current = "";
+        setInterimTranscript("");
+        updateStatus("idle");
+        cleanupRecognitionInstance();
+        return;
+      }
+      
+      if (statusRef.current === "listening") {
+        updateStatus("idle");
+        lastInterimRef.current = "";
+        setInterimTranscript("");
+        cleanupRecognitionInstance();
       }
     };
-
+    
     recognitionRef.current = recognition;
+    
+    try {
+      recognition.start();
+    } catch (e) {
+      updateStatus("error");
+      setError("Failed to start speech recognition. Please try again.");
+      cleanupRecognitionInstance();
+    }
+  }, [createRecognition, cleanupRecognitionInstance, updateStatus]);
+
+  useEffect(() => {
+    if (!isSupported) {
+      updateStatus("not_supported");
+      setError("Your browser does not support speech recognition. Please use Chrome, Edge, or Safari.");
+    }
 
     return () => {
-      if (recognitionRef.current) {
-        recognitionRef.current.abort();
-      }
+      cleanupRecognitionInstance();
     };
-  }, [isSupported]);
+  }, [isSupported, cleanupRecognitionInstance, updateStatus]);
+
+  const setDialect = useCallback((newDialect: string) => {
+    if (!canChangeDialect) return;
+    setDialectState(newDialect);
+  }, [canChangeDialect]);
 
   const startListening = useCallback(async () => {
-    if (!recognitionRef.current || !isSupported) return;
-
-    setStatus("requesting_permission");
+    if (!isSupported || status === "listening" || status === "requesting_permission") return;
+    
+    updateStatus("requesting_permission");
     setError(null);
-
-    try {
-      await navigator.mediaDevices.getUserMedia({ audio: true });
-      recognitionRef.current.start();
-    } catch (err) {
-      setStatus("permission_denied");
-      setError("Microphone access was denied. Please allow microphone access in your browser settings.");
-    }
-  }, [isSupported]);
+    lastInterimRef.current = "";
+    setInterimTranscript("");
+    pendingPauseRef.current = false;
+    pendingStopRef.current = false;
+    
+    await startRecognition(dialect);
+  }, [isSupported, status, dialect, startRecognition, updateStatus]);
 
   const stopListening = useCallback(() => {
-    if (recognitionRef.current && isListeningRef.current) {
-      recognitionRef.current.stop();
-      setStatus("processing");
-      setTimeout(() => {
-        setStatus("idle");
-      }, 500);
+    if (status === "paused") {
+      const interimToCommit = lastInterimRef.current.trim();
+      if (interimToCommit) {
+        setTranscriptState((prev) => prev + interimToCommit + " ");
+      }
+      lastInterimRef.current = "";
+      setInterimTranscript("");
+      updateStatus("idle");
+      return;
     }
-  }, []);
+    
+    if (status !== "listening") return;
+    
+    pendingStopRef.current = true;
+    
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch (e) {
+        pendingStopRef.current = false;
+        const interimToCommit = lastInterimRef.current.trim();
+        if (interimToCommit) {
+          setTranscriptState((prev) => prev + interimToCommit + " ");
+        }
+        lastInterimRef.current = "";
+        setInterimTranscript("");
+        updateStatus("idle");
+        cleanupRecognitionInstance();
+      }
+    }
+  }, [status, cleanupRecognitionInstance, updateStatus]);
+
+  const pauseListening = useCallback(() => {
+    if (status !== "listening") return;
+    
+    pendingPauseRef.current = true;
+    
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch (e) {
+        pendingPauseRef.current = false;
+        updateStatus("paused");
+        cleanupRecognitionInstance();
+      }
+    }
+  }, [status, cleanupRecognitionInstance, updateStatus]);
+
+  const resumeListening = useCallback(async () => {
+    if (status !== "paused") return;
+    
+    const savedInterim = lastInterimRef.current.trim();
+    if (savedInterim) {
+      setTranscriptState((prev) => prev + savedInterim + " ");
+    }
+    lastInterimRef.current = "";
+    setInterimTranscript("");
+    
+    updateStatus("requesting_permission");
+    await startRecognition(dialect);
+  }, [status, dialect, startRecognition, updateStatus]);
 
   const resetTranscript = useCallback(() => {
-    setTranscript("");
+    setTranscriptState("");
     setInterimTranscript("");
+    lastInterimRef.current = "";
+  }, []);
+
+  const setTranscript = useCallback((text: string) => {
+    setTranscriptState(text);
   }, []);
 
   return {
@@ -192,9 +347,16 @@ export function useSpeechRecognition(): SpeechRecognitionHook {
     status,
     error,
     isListening: status === "listening",
+    isPaused: status === "paused",
     startListening,
     stopListening,
+    pauseListening,
+    resumeListening,
     resetTranscript,
+    setTranscript,
     isSupported,
+    dialect,
+    setDialect,
+    canChangeDialect,
   };
 }

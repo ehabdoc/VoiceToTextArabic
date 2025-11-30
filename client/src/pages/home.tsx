@@ -3,8 +3,9 @@ import { MicrophoneButton } from "@/components/microphone-button";
 import { StatusIndicator } from "@/components/status-indicator";
 import { TranscriptionDisplay } from "@/components/transcription-display";
 import { PermissionBanner } from "@/components/permission-banner";
-import { Badge } from "@/components/ui/badge";
-import { Languages } from "lucide-react";
+import { DialectSelector } from "@/components/dialect-selector";
+import { TranscriptionHistory, useTranscriptionHistory } from "@/components/transcription-history";
+import { exportAsText } from "@/lib/export";
 
 export default function Home() {
   const {
@@ -13,46 +14,60 @@ export default function Home() {
     status,
     error,
     isListening,
+    isPaused,
     startListening,
     stopListening,
+    pauseListening,
+    resumeListening,
     resetTranscript,
+    setTranscript,
     isSupported,
+    dialect,
+    setDialect,
+    canChangeDialect,
   } = useSpeechRecognition();
 
-  const handleToggle = () => {
-    if (isListening) {
-      stopListening();
-    } else {
-      startListening();
+  const { saveToHistory } = useTranscriptionHistory();
+
+  const handleSaveToHistory = () => {
+    if (transcript.trim()) {
+      saveToHistory(transcript, dialect);
     }
+  };
+
+  const handleExport = () => {
+    exportAsText(transcript, "arabic-transcription");
+  };
+
+  const handleLoadFromHistory = (text: string) => {
+    setTranscript(text);
   };
 
   return (
     <div className="min-h-screen bg-background flex flex-col">
       <header className="py-6 px-4 sm:px-6 border-b border-border">
-        <div className="max-w-4xl mx-auto flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-          <div>
-            <h1 
-              data-testid="text-title"
-              className="text-2xl sm:text-3xl font-bold text-foreground"
-            >
-              Arabic Speech Recognition
-            </h1>
-            <p 
-              data-testid="text-subtitle"
-              className="text-base text-muted-foreground mt-1"
-            >
-              Convert your voice to Arabic text instantly
-            </p>
+        <div className="max-w-4xl mx-auto flex flex-col gap-4">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+            <div>
+              <h1 
+                data-testid="text-title"
+                className="text-2xl sm:text-3xl font-bold text-foreground"
+              >
+                Arabic Speech Recognition
+              </h1>
+              <p 
+                data-testid="text-subtitle"
+                className="text-base text-muted-foreground mt-1"
+              >
+                Convert your voice to Arabic text instantly
+              </p>
+            </div>
+            <DialectSelector 
+              value={dialect}
+              onChange={setDialect}
+              disabled={!canChangeDialect}
+            />
           </div>
-          <Badge 
-            variant="secondary" 
-            data-testid="badge-language"
-            className="self-start sm:self-center flex items-center gap-1.5 px-3 py-1.5"
-          >
-            <Languages className="w-3.5 h-3.5" />
-            <span>Arabic (العربية)</span>
-          </Badge>
         </div>
       </header>
 
@@ -61,7 +76,7 @@ export default function Home() {
           <PermissionBanner status={status} error={error} />
 
           <section 
-            className="flex flex-col items-center gap-8 py-8"
+            className="flex flex-col items-center gap-6 py-8"
             aria-label="Recording controls"
           >
             <StatusIndicator status={status} />
@@ -69,16 +84,24 @@ export default function Home() {
             <MicrophoneButton 
               status={status}
               isListening={isListening}
-              onToggle={handleToggle}
+              isPaused={isPaused}
+              onStart={startListening}
+              onStop={stopListening}
+              onPause={pauseListening}
+              onResume={resumeListening}
             />
             
             <p 
               data-testid="text-instruction"
               className="text-sm text-muted-foreground text-center max-w-sm"
             >
-              {isSupported 
-                ? "Click the microphone button and start speaking in Arabic"
-                : "Speech recognition is not supported in your browser"
+              {!isSupported 
+                ? "Speech recognition is not supported in your browser"
+                : isListening
+                ? "Speak clearly in Arabic. Click pause to take a break."
+                : isPaused
+                ? "Recording paused. Click to resume or stop to finish."
+                : "Click the microphone button and start speaking in Arabic"
               }
             </p>
           </section>
@@ -88,6 +111,16 @@ export default function Home() {
               transcript={transcript}
               interimTranscript={interimTranscript}
               onClear={resetTranscript}
+              onTranscriptChange={setTranscript}
+              onSave={handleSaveToHistory}
+              onExport={handleExport}
+            />
+          </section>
+
+          <section aria-label="Transcription history">
+            <TranscriptionHistory 
+              onLoad={handleLoadFromHistory}
+              currentDialect={dialect}
             />
           </section>
         </div>
