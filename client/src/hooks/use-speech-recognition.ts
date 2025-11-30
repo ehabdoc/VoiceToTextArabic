@@ -21,14 +21,50 @@ interface SpeechRecognitionHook {
   isSupported: boolean;
 }
 
-interface SpeechRecognitionEvent extends Event {
-  results: SpeechRecognitionResultList;
-  resultIndex: number;
+interface WebkitSpeechRecognitionResult {
+  readonly isFinal: boolean;
+  readonly length: number;
+  [index: number]: { readonly transcript: string; readonly confidence: number };
 }
 
-interface SpeechRecognitionErrorEvent extends Event {
-  error: string;
-  message?: string;
+interface WebkitSpeechRecognitionResultList {
+  readonly length: number;
+  [index: number]: WebkitSpeechRecognitionResult;
+}
+
+interface WebkitSpeechRecognitionEvent extends Event {
+  readonly results: WebkitSpeechRecognitionResultList;
+  readonly resultIndex: number;
+}
+
+interface WebkitSpeechRecognitionErrorEvent extends Event {
+  readonly error: string;
+  readonly message?: string;
+}
+
+interface WebkitSpeechRecognition extends EventTarget {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  maxAlternatives: number;
+  onstart: ((this: WebkitSpeechRecognition, ev: Event) => void) | null;
+  onresult: ((this: WebkitSpeechRecognition, ev: WebkitSpeechRecognitionEvent) => void) | null;
+  onerror: ((this: WebkitSpeechRecognition, ev: WebkitSpeechRecognitionErrorEvent) => void) | null;
+  onend: ((this: WebkitSpeechRecognition, ev: Event) => void) | null;
+  start(): void;
+  stop(): void;
+  abort(): void;
+}
+
+interface WebkitSpeechRecognitionConstructor {
+  new (): WebkitSpeechRecognition;
+}
+
+declare global {
+  interface Window {
+    SpeechRecognition?: WebkitSpeechRecognitionConstructor;
+    webkitSpeechRecognition?: WebkitSpeechRecognitionConstructor;
+  }
 }
 
 export function useSpeechRecognition(): SpeechRecognitionHook {
@@ -36,7 +72,7 @@ export function useSpeechRecognition(): SpeechRecognitionHook {
   const [interimTranscript, setInterimTranscript] = useState("");
   const [status, setStatus] = useState<RecognitionStatus>("idle");
   const [error, setError] = useState<string | null>(null);
-  const recognitionRef = useRef<SpeechRecognition | null>(null);
+  const recognitionRef = useRef<WebkitSpeechRecognition | null>(null);
   const isListeningRef = useRef(false);
 
   const isSupported = typeof window !== "undefined" && 
@@ -50,6 +86,7 @@ export function useSpeechRecognition(): SpeechRecognitionHook {
     }
 
     const SpeechRecognitionClass = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognitionClass) return;
     const recognition = new SpeechRecognitionClass();
     
     recognition.continuous = true;
@@ -63,7 +100,7 @@ export function useSpeechRecognition(): SpeechRecognitionHook {
       setError(null);
     };
 
-    recognition.onresult = (event: SpeechRecognitionEvent) => {
+    recognition.onresult = (event) => {
       let finalText = "";
       let interimText = "";
 
@@ -82,7 +119,7 @@ export function useSpeechRecognition(): SpeechRecognitionHook {
       setInterimTranscript(interimText);
     };
 
-    recognition.onerror = (event: SpeechRecognitionErrorEvent) => {
+    recognition.onerror = (event) => {
       isListeningRef.current = false;
       
       if (event.error === "not-allowed" || event.error === "permission-denied") {
@@ -160,11 +197,4 @@ export function useSpeechRecognition(): SpeechRecognitionHook {
     resetTranscript,
     isSupported,
   };
-}
-
-declare global {
-  interface Window {
-    SpeechRecognition: typeof SpeechRecognition;
-    webkitSpeechRecognition: typeof SpeechRecognition;
-  }
 }
